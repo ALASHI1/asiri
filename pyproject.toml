@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "asiri"
+version = "0.1.0"
+description = "Keep secrets out of AI chats: scan text before it is sent to an LLM."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["keyring>=24"]
+
+[project.scripts]
+asiri = "asiri.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/asiri"]
