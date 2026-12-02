@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "asiri"
+name = "asiri-guard"
 version = "0.1.0"
 description = "Keep secrets out of AI chats: scan text before it is sent to an LLM."
 readme = "README.md"
