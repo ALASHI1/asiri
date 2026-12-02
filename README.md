@@ -9,7 +9,7 @@ It scans text for secret-looking values before a prompt is sent, and it stores n
 ## Install
 
 ```
-uv tool install asiri
+uv tool install asiri-guard
 asiri install claude
 ```
 
