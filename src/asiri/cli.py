@@ -55,9 +55,22 @@ def _cmd_scan(args) -> int:
 
 
 def _cmd_install(args) -> int:
-    install.install()
-    print(f"Added the asiri hook to {install.SETTINGS}. Restart Claude Code to pick it up.")
+    try:
+        install.install()
+    except RuntimeError as exc:
+        print(f"asiri: {exc}", file=sys.stderr)
+        return 1
+    print(f"Added the asiri hook to {install.SETTINGS} and self-tested it. Restart Claude Code to pick it up.")
     return 0
+
+
+def _cmd_doctor(args) -> int:
+    ok, detail = install.self_test()
+    if ok:
+        print("asiri hook self-test passed: live keys are blocked and clean prompts pass.")
+        return 0
+    print(f"asiri hook self-test FAILED: {detail}", file=sys.stderr)
+    return 1
 
 
 def _cmd_uninstall(args) -> int:
@@ -96,6 +109,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("uninstall", help="remove the Claude Code hook")
     s.add_argument("target", choices=["claude"])
     s.set_defaults(func=_cmd_uninstall)
+
+    s = sub.add_parser("doctor", help="self-test the installed hook")
+    s.add_argument("target", choices=["claude"])
+    s.set_defaults(func=_cmd_doctor)
 
     args = p.parse_args(argv)
     return args.func(args)

@@ -1,7 +1,8 @@
 """Claude Code UserPromptSubmit hook.
 
 Claude Code sends the prompt as JSON on stdin. Exit code 2 blocks the prompt
-and shows stderr to the user. Any other exit code lets it through.
+and shows stderr to the user. Any other exit code lets it through, so this
+hook fails closed: if it can't read or check a prompt, it blocks.
 """
 
 import json
@@ -19,9 +20,14 @@ def check_prompt(payload: dict) -> list:
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        return 0  # never block on malformed input we don't understand
-    findings = check_prompt(payload)
+        findings = check_prompt(payload)
+    except Exception as exc:  # fail closed: an unchecked prompt must not go through
+        print(
+            f"asiri could not check this prompt ({type(exc).__name__}), so it was blocked. "
+            "Run `asiri doctor claude` to diagnose the hook.",
+            file=sys.stderr,
+        )
+        return BLOCK
     if not findings:
         return 0
     lines = ["asiri blocked this prompt: it contains secret-looking values:"]

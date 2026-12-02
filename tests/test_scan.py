@@ -72,9 +72,57 @@ class HookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(msg, "")
 
-    def test_malformed_input_does_not_block(self):
-        with mock.patch("sys.stdin", io.StringIO("not json")):
-            self.assertEqual(hook_main(), 0)
+    def test_malformed_input_fails_closed(self):
+        with mock.patch("sys.stdin", io.StringIO("not json")), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(hook_main(), 2)
+
+    def test_unexpected_error_fails_closed(self):
+        with mock.patch("asiri.hook.check_prompt", side_effect=RuntimeError("boom")), \
+                mock.patch("sys.stdin", io.StringIO('{"prompt": "hi"}')), \
+                mock.patch("sys.stderr", io.StringIO()) as stderr:
+            self.assertEqual(hook_main(), 2)
+        self.assertIn("RuntimeError", stderr.getvalue())
+
+
+class SelfTestAndInstallTests(unittest.TestCase):
+    def test_self_test_passes_for_working_hook(self):
+        from asiri import install
+        ok, detail = install.self_test()  # runs the real hook with the current interpreter
+        self.assertTrue(ok, detail)
+
+    def test_self_test_fails_when_hook_lets_everything_through(self):
+        from asiri import install
+        ok, detail = install.self_test(command="/usr/bin/true")
+        self.assertFalse(ok)
+        self.assertIn("live key", detail)
+
+    def test_install_restores_settings_when_self_test_fails(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from asiri import install
+
+        original = {"model": "x", "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other-tool"}]}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(json.dumps(original))
+            before = path.read_text()
+            with mock.patch.object(install, "self_test", return_value=(False, "forced failure")):
+                with self.assertRaises(RuntimeError):
+                    install.install(path)
+            self.assertEqual(path.read_text(), before)
+
+    def test_install_removes_new_settings_file_when_self_test_fails(self):
+        import tempfile
+        from pathlib import Path
+        from asiri import install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            with mock.patch.object(install, "self_test", return_value=(False, "forced failure")):
+                with self.assertRaises(RuntimeError):
+                    install.install(path)
+            self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":
