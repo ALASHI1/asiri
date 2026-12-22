@@ -107,6 +107,85 @@ class HookTests(unittest.TestCase):
         self.assertIn("RuntimeError", stderr.getvalue())
 
 
+class CodexHookTests(unittest.TestCase):
+    def test_blocks_live_key_with_json_decision(self):
+        from asiri.codex_hook import decide
+
+        out = decide(json.dumps({"prompt": f"here: {LIVE}"}))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("stripe-live-key", out["reason"])
+        self.assertNotIn(LIVE, out["reason"])
+
+    def test_clean_prompt_returns_empty_object(self):
+        from asiri.codex_hook import decide
+
+        self.assertEqual(decide(json.dumps({"prompt": "fix the tests"})), {})
+
+    def test_malformed_input_fails_closed(self):
+        from asiri.codex_hook import decide
+
+        out = decide("not json")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("JSONDecodeError", out["reason"])
+
+    def test_self_test_codex_passes_for_working_hook(self):
+        from asiri import install
+
+        ok, detail = install.self_test_codex()
+        self.assertTrue(ok, detail)
+
+    def test_self_test_codex_fails_when_hook_lets_everything_through(self):
+        from asiri import install
+
+        ok, detail = install.self_test_codex(command="/usr/bin/true")
+        self.assertFalse(ok)
+        self.assertIn("live key", detail)
+
+    def test_install_codex_writes_hook_and_keeps_other_hooks(self):
+        import tempfile
+        from pathlib import Path
+        from asiri import install
+
+        other = {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other-tool"}]}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hooks.json"
+            path.write_text(json.dumps(other))
+            with mock.patch.object(install, "self_test_codex", return_value=(True, "")):
+                install.install_codex(path)
+            commands = [h["command"] for g in json.loads(path.read_text())["hooks"]["UserPromptSubmit"] for h in g["hooks"]]
+            self.assertIn("other-tool", commands)
+            self.assertEqual(sum("asiri.codex_hook" in c for c in commands), 1)
+
+    def test_install_codex_restores_file_when_self_test_fails(self):
+        import tempfile
+        from pathlib import Path
+        from asiri import install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hooks.json"
+            path.write_text('{"hooks": {}}')
+            before = path.read_text()
+            with mock.patch.object(install, "self_test_codex", return_value=(False, "forced failure")):
+                with self.assertRaises(RuntimeError):
+                    install.install_codex(path)
+            self.assertEqual(path.read_text(), before)
+
+    def test_uninstall_codex_removes_only_asiri_entry(self):
+        import tempfile
+        from pathlib import Path
+        from asiri import install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hooks.json"
+            path.write_text(json.dumps({"hooks": {"UserPromptSubmit": [
+                {"hooks": [{"type": "command", "command": "other-tool"}]},
+                {"hooks": [{"type": "command", "command": "/x/python -m asiri.codex_hook"}]},
+            ]}}))
+            install.uninstall_codex(path)
+            data = json.loads(path.read_text())
+            self.assertEqual([g["hooks"][0]["command"] for g in data["hooks"]["UserPromptSubmit"]], ["other-tool"])
+
+
 class SelfTestAndInstallTests(unittest.TestCase):
     def test_command_survives_interpreter_path_with_spaces(self):
         import shlex

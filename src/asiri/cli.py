@@ -56,26 +56,44 @@ def _cmd_scan(args) -> int:
 
 def _cmd_install(args) -> int:
     try:
-        install.install()
+        if args.target == "codex":
+            install.install_codex()
+        else:
+            install.install()
     except RuntimeError as exc:
         print(f"asiri: {exc}", file=sys.stderr)
         return 1
-    print(f"Added the asiri hook to {install.SETTINGS} and self-tested it. Restart Claude Code to pick it up.")
+    if args.target == "codex":
+        print(
+            f"Added the asiri hook to {install.CODEX_HOOKS} and self-tested it.\n"
+            "Codex needs you to trust the new hook once: start Codex, run /hooks, and approve it."
+        )
+    else:
+        print(f"Added the asiri hook to {install.SETTINGS} and self-tested it. Restart Claude Code to pick it up.")
     return 0
 
 
 def _cmd_doctor(args) -> int:
-    ok, detail = install.self_test()
+    if args.target == "codex":
+        ok, detail = install.self_test_codex()
+        label = "Codex"
+    else:
+        ok, detail = install.self_test()
+        label = "Claude"
     if ok:
-        print("asiri hook self-test passed: live keys are blocked and clean prompts pass.")
+        print(f"asiri {label} hook self-test passed: live keys are blocked and clean prompts pass.")
         return 0
-    print(f"asiri hook self-test FAILED: {detail}", file=sys.stderr)
+    print(f"asiri {label} hook self-test FAILED: {detail}", file=sys.stderr)
     return 1
 
 
 def _cmd_uninstall(args) -> int:
-    install.uninstall()
-    print(f"Removed the asiri hook from {install.SETTINGS}.")
+    if args.target == "codex":
+        install.uninstall_codex()
+        print(f"Removed the asiri hook from {install.CODEX_HOOKS}.")
+    else:
+        install.uninstall()
+        print(f"Removed the asiri hook from {install.SETTINGS}.")
     return 0
 
 
@@ -102,16 +120,16 @@ def main(argv=None) -> int:
     s.add_argument("file", nargs="?")
     s.set_defaults(func=_cmd_scan)
 
-    s = sub.add_parser("install", help="install the Claude Code hook")
-    s.add_argument("target", choices=["claude"])
+    s = sub.add_parser("install", help="install the Claude Code or Codex hook")
+    s.add_argument("target", choices=["claude", "codex"])
     s.set_defaults(func=_cmd_install)
 
-    s = sub.add_parser("uninstall", help="remove the Claude Code hook")
-    s.add_argument("target", choices=["claude"])
+    s = sub.add_parser("uninstall", help="remove the Claude Code or Codex hook")
+    s.add_argument("target", choices=["claude", "codex"])
     s.set_defaults(func=_cmd_uninstall)
 
     s = sub.add_parser("doctor", help="self-test the installed hook")
-    s.add_argument("target", choices=["claude"])
+    s.add_argument("target", choices=["claude", "codex"])
     s.set_defaults(func=_cmd_doctor)
 
     args = p.parse_args(argv)
