@@ -19,7 +19,8 @@ BLOCK = 2
 
 
 def _command() -> str:
-    return f"{sys.executable} -m {MARKER}"
+    # Quote the interpreter path so a path containing spaces still parses as one argument.
+    return f"{shlex.quote(sys.executable)} -m {MARKER}"
 
 
 def self_test(command: str | None = None) -> tuple[bool, str]:

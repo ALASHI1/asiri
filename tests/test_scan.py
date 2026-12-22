@@ -52,6 +52,29 @@ class ScanTests(unittest.TestCase):
     def test_plain_text_is_clean(self):
         self.assertEqual(self.kinds("please fix the login bug in views.py"), [])
 
+    def test_generic_rule_catches_prefixed_and_suffixed_names(self):
+        value = "Q" * 24
+        for name in ["STRIPE_SECRET_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "DB_PASSWORD"]:
+            with self.subTest(name=name):
+                self.assertEqual(self.kinds(f"{name}={value}"), ["generic-secret"])
+
+    def test_generic_rule_reports_value_span_for_prefixed_name(self):
+        value = "Q" * 24
+        findings = scan(f"GITHUB_TOKEN={value}")
+        self.assertEqual(findings[0].start, len("GITHUB_TOKEN="))
+
+    def test_generic_rule_allows_test_key_as_value(self):
+        self.assertEqual(self.kinds(f"STRIPE_SECRET_KEY={TEST}"), [])
+
+    def test_encrypted_private_key_header(self):
+        self.assertEqual(self.kinds("-----BEGIN ENCRYPTED PRIVATE KEY-----"), ["private-key"])
+
+    def test_pgp_private_key_block_header(self):
+        self.assertEqual(self.kinds("-----BEGIN PGP PRIVATE KEY BLOCK-----"), ["private-key"])
+
+    def test_public_key_header_is_clean(self):
+        self.assertEqual(self.kinds("-----BEGIN PUBLIC KEY-----"), [])
+
 
 class HookTests(unittest.TestCase):
     def run_hook(self, prompt):
@@ -85,6 +108,14 @@ class HookTests(unittest.TestCase):
 
 
 class SelfTestAndInstallTests(unittest.TestCase):
+    def test_command_survives_interpreter_path_with_spaces(self):
+        import shlex
+        from asiri import install
+
+        with mock.patch.object(install.sys, "executable", "/tmp/my dir/python"):
+            parts = shlex.split(install._command())
+        self.assertEqual(parts, ["/tmp/my dir/python", "-m", "asiri.hook"])
+
     def test_self_test_passes_for_working_hook(self):
         from asiri import install
         ok, detail = install.self_test()  # runs the real hook with the current interpreter

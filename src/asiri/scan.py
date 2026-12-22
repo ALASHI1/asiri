@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 # Order matters: more specific patterns first. Overlapping matches are dropped.
 RULES = [
-    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |)?PRIVATE KEY-----")),
+    ("private-key", re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----")),
     ("stripe-live-key", re.compile(r"\b(?:sk|rk)_live_[0-9A-Za-z]{16,}")),
     ("stripe-test-key", re.compile(r"\b(?:sk|rk)_test_[0-9A-Za-z]{16,}")),
     ("anthropic-key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
@@ -21,13 +21,15 @@ RULES = [
     (
         "generic-secret",
         re.compile(
-            r"(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*[\"']?([A-Za-z0-9_\-/+]{16,})"
+            # The keyword may have a prefix or suffix inside a name, e.g. STRIPE_SECRET_KEY or GITHUB_TOKEN.
+            r"(?i)(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]*(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_\-]*\s*[:=]\s*[\"']?([A-Za-z0-9_\-/+]{16,})"
         ),
     ),
 ]
 
 # Test-mode keys are harmless to share and useful for local testing.
 ALLOWED_KINDS = {"stripe-test-key"}
+_TEST_KEY_VALUE = re.compile(r"(?:sk|rk)_test_")
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,9 @@ def scan(text: str, allowed: set[str] = frozenset(ALLOWED_KINDS)) -> list[Findin
             # For rules with a capture group, the secret is the group, not the key name.
             start, end = (m.span(1) if m.re.groups else m.span())
             if any(start < t_end and end > t_start for t_start, t_end in taken):
+                continue
+            # A generic assignment whose value is a test-mode key is allowed, like the key itself.
+            if kind == "generic-secret" and _TEST_KEY_VALUE.match(text, start):
                 continue
             taken.append((start, end))
             findings.append(Finding(kind, start, end, _redact(text[start:end])))
