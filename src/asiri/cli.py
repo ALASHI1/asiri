@@ -2,10 +2,13 @@
 
 import argparse
 import getpass
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
-from asiri import install, store
+from asiri import importers, install, store
 from asiri.scan import scan
 
 
@@ -97,9 +100,122 @@ def _cmd_uninstall(args) -> int:
     return 0
 
 
+def _env_name(secret_name: str) -> str:
+    # stripe-test -> STRIPE_TEST
+    return secret_name.upper().replace("-", "_")
+
+
+def _cmd_run(args) -> int:
+    env = dict(os.environ)
+    for name in args.names:
+        var = _env_name(name)
+        if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", var):
+            print(f'"{name}" cannot be used as an environment variable name.', file=sys.stderr)
+            return 1
+        value = store.get_secret(name)
+        if value is None:
+            print(f'No secret named "{name}".', file=sys.stderr)
+            return 1
+        env[var] = value
+    # The value goes only into the child's environment. It is never printed by asiri.
+    return subprocess.run(args.cmd, env=env).returncode
+
+
+def _store_pairs(pairs, args) -> int:
+    existing = set(store.list_names())
+    new, skipped, stored = [], [], []
+    for name, value in pairs:
+        if not value:
+            skipped.append(name)  # empty values are not worth storing
+        elif name in existing and not args.overwrite:
+            skipped.append(name)
+        else:
+            new.append((name, value))
+    for name, value in new:
+        if not args.dry_run:
+            store.set_secret(name, value)
+        stored.append(name)
+    verb = "Would store" if args.dry_run else "Stored"
+    if stored:
+        print(f"{verb} {len(stored)}: " + ", ".join(stored))
+    if skipped:
+        print(f"Skipped {len(skipped)} (empty or already stored; use --overwrite to replace): " + ", ".join(skipped))
+    if not stored and not skipped:
+        print("Nothing to import.")
+    return 0
+
+
+def _cmd_import_env(args) -> int:
+    try:
+        pairs, problems = importers.read_env_file(args.path)
+    except importers.SourceError as exc:
+        print(f"asiri: {exc}", file=sys.stderr)
+        return 1
+    for p in problems:
+        print(f"Could not parse {p}; skipped.", file=sys.stderr)
+    rc = _store_pairs(pairs, args)
+    if pairs and not args.dry_run:
+        print(f"{args.path} still holds these values in plain text. Delete it once you have checked the import.")
+    return rc
+
+
+def _cmd_import_cloud(read, args) -> int:
+    try:
+        raw = read(args)
+        pairs = importers.pairs_from_secret_string(raw, args.as_name)
+    except importers.SourceError as exc:
+        print(f"asiri: {exc}", file=sys.stderr)
+        return 1
+    del raw  # drop the reference once the values are parsed
+    return _store_pairs(pairs, args)
+
+
+def _cmd_import_aws(args) -> int:
+    return _cmd_import_cloud(lambda a: importers.read_aws_secret(a.secret_id), args)
+
+
+def _cmd_import_gcp(args) -> int:
+    return _cmd_import_cloud(lambda a: importers.read_gcp_secret(a.secret_id, a.project), args)
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cmd = None
+    if "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1 :]
+
     p = argparse.ArgumentParser(prog="asiri", description="Keep secrets out of AI chats.")
     sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("run", help="run a command with stored secrets in its environment")
+    s.add_argument("names", nargs="+", help="secret names; each becomes an env var (stripe-test -> STRIPE_TEST)")
+    s.set_defaults(func=_cmd_run)
+
+    imp = sub.add_parser("import", help="move secrets from a .env file or a cloud secret manager into asiri")
+    isub = imp.add_subparsers(dest="source", required=True)
+
+    def _import_flags(parser):
+        parser.add_argument("--overwrite", action="store_true", help="replace secrets that are already stored")
+        parser.add_argument("--dry-run", action="store_true", help="show what would be stored, store nothing")
+
+    s = isub.add_parser("env", help="import KEY=VALUE pairs from a .env file")
+    s.add_argument("path")
+    _import_flags(s)
+    s.set_defaults(func=_cmd_import_env)
+
+    s = isub.add_parser("aws", help="import from an AWS Secrets Manager secret (uses the aws CLI)")
+    s.add_argument("secret_id")
+    s.add_argument("--as", dest="as_name", help="store a non-JSON secret under this name")
+    _import_flags(s)
+    s.set_defaults(func=_cmd_import_aws)
+
+    s = isub.add_parser("gcp", help="import from a Google Secret Manager secret (uses gcloud)")
+    s.add_argument("secret_id")
+    s.add_argument("--project", help="Google Cloud project, if not your gcloud default")
+    s.add_argument("--as", dest="as_name", help="store a non-JSON secret under this name")
+    _import_flags(s)
+    s.set_defaults(func=_cmd_import_gcp)
 
     s = sub.add_parser("set", help="store a secret (value is prompted, never echoed)")
     s.add_argument("name")
@@ -133,6 +249,12 @@ def main(argv=None) -> int:
     s.set_defaults(func=_cmd_doctor)
 
     args = p.parse_args(argv)
+    if args.command == "run":
+        if not cmd:
+            p.error("run needs a command after --, e.g. asiri run stripe-test -- curl ...")
+        args.cmd = cmd
+    elif cmd is not None:
+        p.error(f"'{args.command}' does not take a command after --")
     return args.func(args)
 
 

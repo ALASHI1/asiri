@@ -107,6 +107,152 @@ class HookTests(unittest.TestCase):
         self.assertIn("RuntimeError", stderr.getvalue())
 
 
+class ImportTests(unittest.TestCase):
+    def test_parses_common_dotenv_forms(self):
+        from asiri.importers import parse_dotenv
+
+        text = "\n".join([
+            "# a comment",
+            "STRIPE_SECRET_KEY=sk_test_abc",
+            "export GITHUB_TOKEN=ghp_xyz",
+            'QUOTED="hello world"',
+            "SINGLE='it works'",
+            "WITH_EQ=a=b=c",
+            "INLINE=value # a note",
+            "EMPTY=",
+        ])
+        pairs, problems = parse_dotenv(text)
+        self.assertEqual(problems, [])
+        self.assertEqual(dict(pairs), {
+            "STRIPE_SECRET_KEY": "sk_test_abc",
+            "GITHUB_TOKEN": "ghp_xyz",
+            "QUOTED": "hello world",
+            "SINGLE": "it works",
+            "WITH_EQ": "a=b=c",
+            "INLINE": "value",
+            "EMPTY": "",
+        })
+
+    def test_reports_bad_lines_without_echoing_values(self):
+        from asiri.importers import parse_dotenv
+
+        pairs, problems = parse_dotenv('NOEQUALS\nBAD="unclosed secret-value')
+        self.assertEqual(pairs, [])
+        self.assertEqual(len(problems), 2)
+        self.assertNotIn("secret-value", " ".join(problems))
+
+    def test_import_env_stores_values_and_skips_existing(self):
+        import tempfile
+        from asiri import cli
+
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as fh:
+            fh.write("NEW_ONE=value-one\nOLD_ONE=value-two\n")
+            path = fh.name
+        stored = {}
+        with mock.patch("asiri.store.list_names", return_value=["OLD_ONE"]), \
+                mock.patch("asiri.store.set_secret", side_effect=lambda n, v: stored.__setitem__(n, v)), \
+                mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(cli.main(["import", "env", path]), 0)
+        self.assertEqual(stored, {"NEW_ONE": "value-one"})
+        self.assertNotIn("value-one", out.getvalue())
+
+    def test_dry_run_stores_nothing(self):
+        import tempfile
+        from asiri import cli
+
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as fh:
+            fh.write("A_KEY=abc\n")
+            path = fh.name
+        with mock.patch("asiri.store.list_names", return_value=[]), \
+                mock.patch("asiri.store.set_secret") as setter, mock.patch("sys.stdout", io.StringIO()):
+            cli.main(["import", "env", path, "--dry-run"])
+        setter.assert_not_called()
+
+    def test_aws_json_secret_becomes_one_entry_per_key(self):
+        from asiri import cli
+
+        raw = '{"STRIPE_SECRET_KEY": "sk_test_1", "DB_PASSWORD": "pw"}'
+        stored = {}
+        with mock.patch("asiri.importers.read_aws_secret", return_value=raw), \
+                mock.patch("asiri.store.list_names", return_value=[]), \
+                mock.patch("asiri.store.set_secret", side_effect=lambda n, v: stored.__setitem__(n, v)), \
+                mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(cli.main(["import", "aws", "prod/app"]), 0)
+        self.assertEqual(stored, {"STRIPE_SECRET_KEY": "sk_test_1", "DB_PASSWORD": "pw"})
+
+    def test_gcp_plain_secret_needs_as_name(self):
+        from asiri import cli
+
+        with mock.patch("asiri.importers.read_gcp_secret", return_value="plain-value"), \
+                mock.patch("asiri.store.list_names", return_value=[]), \
+                mock.patch("asiri.store.set_secret") as setter, mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(cli.main(["import", "gcp", "my-secret"]), 1)
+            setter.assert_not_called()
+            self.assertEqual(cli.main(["import", "gcp", "my-secret", "--as", "my-secret"]), 0)
+        setter.assert_called_once_with("my-secret", "plain-value")
+
+    def test_cloud_cli_missing_is_a_clean_error(self):
+        from asiri import importers
+
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError()):
+            with self.assertRaises(importers.SourceError):
+                importers.read_aws_secret("x")
+
+
+class RunCommandTests(unittest.TestCase):
+    VALUE = "s3cr3t-value-" + "z" * 16
+
+    def test_child_gets_secret_as_env_var(self):
+        import sys
+        from asiri import cli
+
+        code = f"import os,sys; sys.exit(0 if os.environ.get('STRIPE_TEST') == {self.VALUE!r} else 7)"
+        with mock.patch("asiri.store.get_secret", return_value=self.VALUE):
+            rc = cli.main(["run", "stripe-test", "--", sys.executable, "-c", code])
+        self.assertEqual(rc, 0)
+
+    def test_value_is_not_printed(self):
+        import sys
+        from asiri import cli
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("asiri.store.get_secret", return_value=self.VALUE), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            cli.main(["run", "stripe-test", "--", sys.executable, "-c", "pass"])
+        self.assertNotIn(self.VALUE, out.getvalue() + err.getvalue())
+
+    def test_missing_secret_does_not_run_command(self):
+        from asiri import cli
+
+        with mock.patch("asiri.store.get_secret", return_value=None), \
+                mock.patch("subprocess.run") as run, mock.patch("sys.stderr", io.StringIO()):
+            rc = cli.main(["run", "nope", "--", "echo", "hi"])
+        self.assertEqual(rc, 1)
+        run.assert_not_called()
+
+    def test_child_exit_code_is_passed_through(self):
+        import sys
+        from asiri import cli
+
+        with mock.patch("asiri.store.get_secret", return_value=self.VALUE):
+            rc = cli.main(["run", "stripe-test", "--", sys.executable, "-c", "import sys; sys.exit(4)"])
+        self.assertEqual(rc, 4)
+
+    def test_run_requires_a_command(self):
+        from asiri import cli
+
+        with mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cli.main(["run", "stripe-test"])
+
+    def test_other_commands_reject_trailing_command(self):
+        from asiri import cli
+
+        with mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cli.main(["list", "--", "echo"])
+
+
 class CodexHookTests(unittest.TestCase):
     def test_blocks_live_key_with_json_decision(self):
         from asiri.codex_hook import decide
